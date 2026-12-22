@@ -113,7 +113,8 @@ test('an admin manages roles, suspensions and flagged records, and every change 
   const flagged = ada.page.getByRole('listitem', { name: 'Amanita phalloides BF-9' });
   await flagged.getByRole('button', { name: 'Clear flag' }).click();
   await expect(flagged).toHaveCount(0);
-  expect((await db.doc('observations/flagged-1').get()).get('status')).toBe('UNVERIFIED');
+  // The list updates before the server confirms the write, so wait for it.
+  await expect.poll(async () => (await db.doc('observations/flagged-1').get()).get('status')).toBe('UNVERIFIED');
 
   // Audit log: the script's bootstrap and Ada's three changes, newest first.
   await ada.page.getByRole('tab', { name: 'Audit log' }).click();
@@ -130,4 +131,33 @@ test('an admin manages roles, suspensions and flagged records, and every change 
 
   await ada.context.close();
   await bob.context.close();
+});
+
+test("the owner's Google account is an admin on first sign-in, with no setup step", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+  const page = await context.newPage();
+  page.on('pageerror', (e) => {
+    throw e;
+  });
+  await page.goto('./');
+  // The Auth emulator's stand-in for Google's account chooser.
+  const [popup] = await Promise.all([
+    page.waitForEvent('popup'),
+    page.getByRole('button', { name: 'Sign in with Google' }).click(),
+  ]);
+  await popup.getByRole('button', { name: /Add new account/i }).click();
+  await popup.locator('#email-input').fill('khumbemothumtsoe@gmail.com');
+  await popup.locator('#display-name-input').fill('Khumbemo');
+  await popup.getByRole('button', { name: /Sign in with Google\.com/i }).click();
+
+  await expect(page.getByRole('heading', { name: 'Field Overview' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Admin', exact: true })).toBeVisible();
+
+  // The role is recorded on the profile, with an audit entry.
+  const user = (await auth.listUsers()).users.find((u) => u.email === 'khumbemothumtsoe@gmail.com');
+  await expect.poll(async () => (await profile(user.uid))?.role).toBe('ADMIN');
+  await page.getByRole('link', { name: 'Admin', exact: true }).click();
+  await page.getByRole('tab', { name: 'Audit log' }).click();
+  await expect(page.getByRole('region', { name: 'Audit log' })).toContainText('Reason: Owner account');
+  await context.close();
 });

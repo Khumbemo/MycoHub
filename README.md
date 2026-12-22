@@ -185,19 +185,30 @@ controls). It needs a signed-in account and a connection.
 Every change is confirmed first, applies at once on the other person's device (the app
 listens to their profile), and is recorded in the audit log.
 
-### Making the first admin
+### The owner is the first admin
 
-The first admin has to be made from the command line, once:
+The owner's Google account (`BOOTSTRAP_ADMINS` in `src/config/admins.js`, mirrored in
+`bootstrapAdmin()` in `firestore.rules`) is an admin as soon as it signs in, with no setup
+step. The email must be verified, which Google accounts always are, and the role is
+recorded on the profile with an audit entry. The owner can't be locked out: the rules treat
+that verified email as an admin even if another admin edits their profile.
 
-1. Firebase console → Project settings → Service accounts → **Generate new private key**.
-   Save it as `service-account.json`, which git ignores. Never commit it.
-2. The person signs in to the app once, then run:
-   ```bash
-   GOOGLE_APPLICATION_CREDENTIALS=service-account.json npm run set-role -- someone@example.org ADMIN
-   ```
-   The change is logged in the audit log as made by `scripts/set-role.mjs`.
+To make other admins, use the Admin page. `scripts/set-role.mjs` still works from the
+command line with a service-account key:
 
-After that, admins manage everyone else's role in the app.
+```bash
+GOOGLE_APPLICATION_CREDENTIALS=service-account.json npm run set-role -- someone@example.org ADMIN
+```
+
+## Web app on GitHub Pages
+
+Every push to `main` publishes the web app to **https://khumbemo.github.io/MycoHub/**
+(`.github/workflows/pages.yml`). One-time setup:
+
+1. GitHub → repository **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+2. Firebase console → **Authentication → Settings → Authorized domains → Add domain**:
+   `khumbemo.github.io`. Without it, Google sign-in there is refused.
+
 
 ## Firebase setup (one-time, in the console)
 
