@@ -1,8 +1,10 @@
 rules_version = '2';
 
 // MycoHub Firestore rules.
-// Roles live in Firebase Auth custom claims (request.auth.token.role), set only
-// by an admin via scripts/set-role.mjs. Nothing a client writes can grant a role.
+// A user's role lives in their profile, users/{uid}.role. Only an ADMIN can
+// change it (never their own), and every admin change must be written together
+// with an entry in adminLog. Nothing else a client writes can grant a role.
+// A suspended user can still read but can't add or change records.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -10,16 +12,33 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function profilePath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function profile() {
+      return exists(profilePath(request.auth.uid)) ? get(profilePath(request.auth.uid)).data : {};
+    }
+
     function role() {
-      return signedIn() ? request.auth.token.get('role', 'COLLECTOR') : 'NONE';
+      return signedIn() ? profile().get('role', 'COLLECTOR') : 'NONE';
+    }
+
+    function isAdmin() {
+      return active() && role() == 'ADMIN';
+    }
+
+    // Signed in and not suspended by an admin: may add or change content.
+    function active() {
+      return signedIn() && profile().get('suspended', false) != true;
     }
 
     function isIdentifier() {
-      return role() in ['IDENTIFIER', 'CURATOR', 'ADMIN'];
+      return active() && role() in ['IDENTIFIER', 'CURATOR', 'ADMIN'];
     }
 
     function isCurator() {
-      return role() in ['CURATOR', 'ADMIN'];
+      return active() && role() in ['CURATOR', 'ADMIN'];
     }
 
     function optionalCoord(v, limit) {
@@ -65,12 +84,45 @@ service cloud.firestore {
              ['id', 'email', 'displayName', 'role', 'joinedAt',
               'institutionalAffiliation', 'specialization', 'orcidId', 'avatarUrl']);
 
-      // Owners may edit their profile but never their role.
+      // Owners may edit their profile but never their role or suspension.
       allow update: if signedIn()
         && request.auth.uid == uid
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['id', 'role', 'joinedAt']);
+        && !request.resource.data.diff(resource.data).affectedKeys()
+             .hasAny(['id', 'role', 'joinedAt', 'suspended', 'suspendedReason', 'adminUpdatedAt', 'lastAdminLog']);
+
+      // Admins change someone else's role or suspension, and must log it in the
+      // same write: lastAdminLog names an adminLog entry created in this batch
+      // that records this change, by this admin.
+      allow update: if isAdmin()
+        && request.auth.uid != uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['role', 'suspended', 'suspendedReason', 'adminUpdatedAt', 'lastAdminLog'])
+        && request.resource.data.role in ['COLLECTOR', 'IDENTIFIER', 'CURATOR', 'ADMIN']
+        && request.resource.data.get('suspended', false) is bool
+        && optionalString(request.resource.data.get('suspendedReason', null), 500)
+        && request.resource.data.adminUpdatedAt == request.time
+        && request.resource.data.lastAdminLog is string
+        && request.resource.data.lastAdminLog != resource.data.get('lastAdminLog', '')
+        && existsAfter(/databases/$(database)/documents/adminLog/$(request.resource.data.lastAdminLog))
+        && getAfter(/databases/$(database)/documents/adminLog/$(request.resource.data.lastAdminLog)).data.targetUid == uid
+        && getAfter(/databases/$(database)/documents/adminLog/$(request.resource.data.lastAdminLog)).data.actorUid == request.auth.uid;
 
       allow delete: if false;
+    }
+
+    // ---- Admin audit log -----------------------------------------------------
+    // Append-only. Entries are written by admins alongside the change they
+    // describe; nobody can edit or delete them.
+    match /adminLog/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['action', 'actorUid', 'actorName', 'targetUid', 'targetName', 'before', 'after', 'reason', 'at'])
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.action in ['role', 'suspend', 'unsuspend']
+        && shortString(request.resource.data.targetUid, 128)
+        && optionalString(request.resource.data.get('reason', null), 500)
+        && request.resource.data.at == request.time;
+      allow update, delete: if false;
     }
 
     // ---- Observations --------------------------------------------------------
@@ -106,14 +158,14 @@ service cloud.firestore {
 
       allow read: if signedIn();
 
-      allow create: if signedIn()
+      allow create: if active()
         && request.resource.data.userId == request.auth.uid
         && request.resource.data.status == 'UNVERIFIED'
         && request.resource.data.createdAt == request.time
         && validRecord(request.resource.data);
 
       // Owner edits the content; the verification status is not theirs to set.
-      allow update: if signedIn()
+      allow update: if active()
         && resource.data.userId == request.auth.uid
         && validRecord(request.resource.data)
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['userId', 'status', 'consensusTaxon', 'createdAt']);
@@ -126,12 +178,12 @@ service cloud.firestore {
       allow delete: if signedIn() && (resource.data.userId == request.auth.uid || isCurator());
 
       // One identification per person, stored under their uid. The role must be
-      // the one in their token, so an identification can't claim expertise.
+      // the one on their profile, so an identification can't claim expertise.
       // Status is recomputed from these by the onIdentificationWrite Cloud Function.
       match /identifications/{uid} {
         allow read: if signedIn();
 
-        allow create, update: if signedIn()
+        allow create, update: if active()
           && request.auth.uid == uid
           && exists(/databases/$(database)/documents/observations/$(obsId))
           && request.resource.data.keys().hasOnly(['userId', 'userName', 'role', 'taxon', 'comment', 'createdAt'])

@@ -469,3 +469,17 @@ em {
 .dark .border-emerald-200 {
   border-color: #2f4a3a;
 }
+/* Confirmation boxes (admin controls) */
+.dark .text-amber-900 {
+  color: #fcd34d;
+}
+.dark .text-rose-800,
+.dark .text-rose-900 {
+  color: #fda4af;
+}
+.dark .border-amber-200 {
+  border-color: #5c4718;
+}
+.dark .border-rose-200 {
+  border-color: #5c2530;
+}

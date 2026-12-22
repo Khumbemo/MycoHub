@@ -1,17 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { roleAtLeast, roleFromClaims } from './roles';
+import { roleAtLeast, roleFromProfile } from './roles';
 
-describe('roleFromClaims', () => {
-  it('reads a valid role claim', () => {
-    expect(roleFromClaims({ role: 'IDENTIFIER' })).toBe('IDENTIFIER');
-    expect(roleFromClaims({ role: 'ADMIN' })).toBe('ADMIN');
+describe('roleFromProfile', () => {
+  it('reads a valid role', () => {
+    expect(roleFromProfile({ role: 'IDENTIFIER' })).toBe('IDENTIFIER');
+    expect(roleFromProfile({ role: 'ADMIN' })).toBe('ADMIN');
   });
 
-  it('falls back to COLLECTOR for missing or unknown claims', () => {
-    expect(roleFromClaims(undefined)).toBe('COLLECTOR');
-    expect(roleFromClaims({})).toBe('COLLECTOR');
-    expect(roleFromClaims({ role: 'SUPERUSER' })).toBe('COLLECTOR');
-    expect(roleFromClaims({ role: 3 })).toBe('COLLECTOR');
+  it('falls back to COLLECTOR for a missing profile or unknown role', () => {
+    expect(roleFromProfile(undefined)).toBe('COLLECTOR');
+    expect(roleFromProfile({})).toBe('COLLECTOR');
+    expect(roleFromProfile({ role: 'SUPERUSER' })).toBe('COLLECTOR');
+    expect(roleFromProfile({ role: 3 })).toBe('COLLECTOR');
   });
 });
 

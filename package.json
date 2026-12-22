@@ -19,7 +19,8 @@
     "set-role": "node scripts/set-role.mjs",
     "deploy:functions": "npm --prefix functions install && firebase deploy --only functions",
     "test:functions": "firebase emulators:exec --only firestore,auth,functions --project demo-mycohub \"vitest run --config vitest.functions.config.js\"",
-    "test:sync": "firebase emulators:exec --only auth,firestore,storage --project demo-mycohub \"vitest run --config vitest.sync.config.js\""
+    "test:sync": "firebase emulators:exec --only auth,firestore,storage --project demo-mycohub \"vitest run --config vitest.sync.config.js\"",
+    "test:admin": "vite build --mode emulators --outDir dist-emulators && firebase emulators:exec --only auth,firestore --project demo-mycohub \"playwright test -c playwright.emulators.config.js\""
   },
   "dependencies": {
     "@capacitor-firebase/authentication": "^7.5.0",

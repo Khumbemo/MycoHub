@@ -4,6 +4,7 @@ import {
   collectionGroup,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   orderBy,
@@ -17,7 +18,7 @@ import {
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { auth, db, storage } from '../firebase/config';
 import { localDb } from './db';
-import { roleFromClaims } from './roles';
+import { roleFromProfile } from './roles';
 
 // ---------------------------------------------------------------------------
 // Pure helpers (unit-tested)
@@ -312,7 +313,13 @@ const run = async () => {
   if (!canSync()) return { pushed: 0, failed: 0, pulled: 0, skipped: 'Sign in and go online to sync.' };
   const user = auth.currentUser;
   const uid = user.uid;
-  const role = roleFromClaims((await user.getIdTokenResult()).claims);
+  // The role on the user's profile is the one security rules check identifications against.
+  let role = 'COLLECTOR';
+  try {
+    role = roleFromProfile((await getDoc(doc(db, 'users', uid))).data());
+  } catch {
+    // Profile unreadable: identify as a collector; the rules refuse anything higher.
+  }
   const userName = user.displayName || (user.isAnonymous ? 'Guest Researcher' : 'Researcher');
 
   // Records made in an offline session belong to whoever signs in on this device.

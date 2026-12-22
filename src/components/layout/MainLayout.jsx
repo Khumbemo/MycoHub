@@ -12,6 +12,8 @@ import {
   CloudOff,
   RefreshCw,
   ClipboardList,
+  ShieldCheck,
+  Ban,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { startAutoSync, useSyncState } from '../../utils/sync';
@@ -41,6 +43,7 @@ const isActivePath = (pathname, to) => (to === '/' ? pathname === '/' : pathname
 const subPageTitle = (pathname) => {
   const [first, second] = pathname.split('/').filter(Boolean);
   if (first === 'settings') return 'Settings & Profile';
+  if (first === 'admin') return 'Admin';
   if (first === 'record') return 'Record';
   if (first === 'entry' && second) return 'Edit Record';
   if (first === 'surveys' && second === 'new') return 'New Survey';
@@ -208,7 +211,7 @@ const railLink = (active) =>
 /** Tablets and landscape phones: icon rail. Laptops and up: labelled sidebar. */
 const SideNav = () => {
   const location = useLocation();
-  const { user } = useAuth();
+  const { user, hasRole } = useAuth();
 
   return (
     <aside
@@ -242,6 +245,18 @@ const SideNav = () => {
             </NavLink>
           );
         })}
+        {hasRole('CURATOR') && (
+          <NavLink
+            to="/admin"
+            title="Admin"
+            aria-label="Admin"
+            className={railLink(isActivePath(location.pathname, '/admin'))}
+          >
+            <ShieldCheck className="w-5 h-5 flex-shrink-0" strokeWidth={2.5} />
+            <span className="text-[10px] font-black uppercase tracking-wider short:hidden wide:hidden">Admin</span>
+            <span className="hidden wide:inline text-sm font-bold">Admin</span>
+          </NavLink>
+        )}
       </nav>
 
       <div className="flex flex-col items-center gap-2 mt-2 wide:items-stretch">
@@ -330,6 +345,19 @@ const MainLayout = () => {
       <PageBackground />
       <div className="relative z-10 flex flex-col min-h-dvh pb-[var(--nav-bottom)] pr-[env(safe-area-inset-right,0px)]">
         <SafetyDisclaimer />
+        {user?.suspended && (
+          <p
+            role="alert"
+            className="mx-4 mt-3 sm:mx-6 wide:mx-8 rounded-2xl border border-rose-200 bg-rose-50 text-rose-800 p-3 text-sm flex items-start gap-2"
+          >
+            <Ban className="w-4 h-4 mt-0.5 flex-shrink-0" aria-hidden="true" />
+            <span>
+              Your account is suspended. You can still read records, but new records and changes won't sync until an
+              admin reinstates you.
+              {user.suspendedReason ? ` Reason: ${user.suspendedReason}` : ''}
+            </span>
+          </p>
+        )}
         <TopHeader />
         <main
           className={cn(

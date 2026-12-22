@@ -1,11 +1,11 @@
 export const ROLE_ORDER = ['COLLECTOR', 'IDENTIFIER', 'CURATOR', 'ADMIN'];
 
 /**
- * The effective role comes only from the Firebase ID token's custom claims,
- * which only an admin can set (scripts/set-role.mjs). Anything else is a COLLECTOR.
+ * The effective role comes from the user's profile (users/{uid}.role), which
+ * security rules let only an admin change. Anything missing or unknown is a COLLECTOR.
  */
-export const roleFromClaims = (claims) => {
-  const role = claims?.role;
+export const roleFromProfile = (profile) => {
+  const role = profile?.role;
   return typeof role === 'string' && ROLE_ORDER.includes(role) ? role : 'COLLECTOR';
 };
 

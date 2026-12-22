@@ -5,7 +5,7 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import reactRefresh from 'eslint-plugin-react-refresh';
 
 export default [
-  { ignores: ['dist', 'dist-standalone', 'android', 'node_modules', 'functions/node_modules', 'playwright-report', 'test-results'] },
+  { ignores: ['dist', 'dist-emulators', 'dist-standalone', 'android', 'node_modules', 'functions/node_modules', 'playwright-report', 'test-results'] },
   js.configs.recommended,
   {
     files: ['**/*.{js,jsx,mjs}'],
@@ -32,7 +32,7 @@ export default [
   },
   {
     // Node-side code: configs, scripts, tests, Cloud Functions
-    files: ['*.config.js', 'scripts/**', 'tests/**', 'e2e/**', 'functions/**', '**/*.test.js'],
+    files: ['*.config.js', 'scripts/**', 'tests/**', 'e2e/**', 'e2e-emulators/**', 'functions/**', '**/*.test.js'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
 ];
