@@ -11,7 +11,8 @@ import { Capacitor } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { auth, db } from '../firebase/config';
 import { roleAtLeast, roleFromProfile } from '../utils/roles';
-import { doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { collection, doc, onSnapshot, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
+import { isBootstrapAdmin } from '../config/admins';
 
 const AuthContext = createContext(undefined);
 
@@ -81,12 +82,38 @@ export const AuthProvider = ({ children }) => {
       // can change (see firestore.rules). Listening keeps them current, so an
       // admin's change applies without signing out.
       const ref = doc(db, 'users', firebaseUser.uid);
+      const owner = isBootstrapAdmin(firebaseUser);
       let creating = false;
+      let promoting = false;
       stopProfile = onSnapshot(
         ref,
         (snap) => {
           if (snap.exists()) {
             const data = snap.data();
+            if (owner) {
+              // The owner's account is always an admin (firestore.rules agrees).
+              done({ ...fallback, ...data, role: 'ADMIN', suspended: false });
+              // Record it on the profile once, with an audit entry, so others see it.
+              if (data.role !== 'ADMIN' && !promoting) {
+                promoting = true;
+                const logRef = doc(collection(db, 'adminLog'));
+                const batch = writeBatch(db);
+                batch.set(logRef, {
+                  action: 'role',
+                  actorUid: firebaseUser.uid,
+                  actorName: data.displayName || fallback.displayName,
+                  targetUid: firebaseUser.uid,
+                  targetName: data.displayName || fallback.displayName,
+                  before: roleFromProfile(data),
+                  after: 'ADMIN',
+                  reason: 'Owner account',
+                  at: serverTimestamp(),
+                });
+                batch.update(ref, { role: 'ADMIN', adminUpdatedAt: serverTimestamp(), lastAdminLog: logRef.id });
+                batch.commit().catch((e) => console.warn('Could not record the owner admin role:', e));
+              }
+              return;
+            }
             done({ ...fallback, ...data, role: roleFromProfile(data), suspended: data.suspended === true });
           } else if (!creating) {
             // Security rules only accept new profiles with the base role.

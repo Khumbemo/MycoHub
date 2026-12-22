@@ -5,6 +5,10 @@ rules_version = '2';
 // change it (never their own), and every admin change must be written together
 // with an entry in adminLog. Nothing else a client writes can grant a role.
 // A suspended user can still read but can't add or change records.
+//
+// The owner's verified Google email is always an ADMIN (bootstrapAdmin), so
+// the first admin needs no command-line step and can't be locked out. Keep the
+// list in step with BOOTSTRAP_ADMINS in src/config/admins.js.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -20,8 +24,14 @@ service cloud.firestore {
       return exists(profilePath(request.auth.uid)) ? get(profilePath(request.auth.uid)).data : {};
     }
 
+    function bootstrapAdmin() {
+      return signedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('email', '').lower() in ['khumbemothumtsoe@gmail.com'];
+    }
+
     function role() {
-      return signedIn() ? profile().get('role', 'COLLECTOR') : 'NONE';
+      return !signedIn() ? 'NONE' : bootstrapAdmin() ? 'ADMIN' : profile().get('role', 'COLLECTOR');
     }
 
     function isAdmin() {
@@ -30,7 +40,7 @@ service cloud.firestore {
 
     // Signed in and not suspended by an admin: may add or change content.
     function active() {
-      return signedIn() && profile().get('suspended', false) != true;
+      return signedIn() && (bootstrapAdmin() || profile().get('suspended', false) != true);
     }
 
     function isIdentifier() {
@@ -106,6 +116,18 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/adminLog/$(request.resource.data.lastAdminLog))
         && getAfter(/databases/$(database)/documents/adminLog/$(request.resource.data.lastAdminLog)).data.targetUid == uid
         && getAfter(/databases/$(database)/documents/adminLog/$(request.resource.data.lastAdminLog)).data.actorUid == request.auth.uid;
+
+      // The bootstrap admin records their own ADMIN role on their profile, once,
+      // with an audit entry, so the People list and counts show it.
+      allow update: if bootstrapAdmin()
+        && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['role', 'adminUpdatedAt', 'lastAdminLog'])
+        && request.resource.data.role == 'ADMIN'
+        && request.resource.data.adminUpdatedAt == request.time
+        && request.resource.data.lastAdminLog is string
+        && existsAfter(/databases/$(database)/documents/adminLog/$(request.resource.data.lastAdminLog))
+        && getAfter(/databases/$(database)/documents/adminLog/$(request.resource.data.lastAdminLog)).data.targetUid == uid;
 
       allow delete: if false;
     }

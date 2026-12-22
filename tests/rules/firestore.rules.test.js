@@ -465,3 +465,65 @@ describe('admin controls', () => {
     await assertSucceeds(adminChange(admin, 'ada', 'bob', { suspended: false, suspendedReason: null }));
   });
 });
+
+describe('owner (bootstrap) admin', () => {
+  const OWNER = 'khumbemothumtsoe@gmail.com';
+  const asToken = (uid, token) => env.authenticatedContext(uid, token).firestore();
+  const seedProfile = (uid, role = 'COLLECTOR', extra = {}) =>
+    env.withSecurityRulesDisabled((ctx) =>
+      setDoc(doc(ctx.firestore(), `users/${uid}`), { ...profile(uid, role), ...extra }),
+    );
+
+  const promoteSelf = (db, uid) => {
+    const logRef = doc(collection(db, 'adminLog'));
+    const batch = writeBatch(db);
+    batch.set(logRef, {
+      action: 'role',
+      actorUid: uid,
+      actorName: uid,
+      targetUid: uid,
+      targetName: uid,
+      before: 'COLLECTOR',
+      after: 'ADMIN',
+      reason: 'Owner account',
+      at: serverTimestamp(),
+    });
+    batch.update(doc(db, `users/${uid}`), {
+      role: 'ADMIN',
+      adminUpdatedAt: serverTimestamp(),
+      lastAdminLog: logRef.id,
+    });
+    return batch.commit();
+  };
+
+  it("gives the owner's verified Google email admin powers, even with a collector profile", async () => {
+    await seedProfile('owner');
+    await seedProfile('bob');
+    const owner = asToken('owner', { email: OWNER, email_verified: true });
+    await assertSucceeds(getDocs(collection(owner, 'adminLog')));
+    await assertSucceeds(promoteSelf(owner, 'owner'));
+  });
+
+  it('matches the email regardless of letter case', async () => {
+    await seedProfile('owner');
+    const owner = asToken('owner', { email: 'KhumbemoThumtsoe@Gmail.com', email_verified: true });
+    await assertSucceeds(getDocs(collection(owner, 'adminLog')));
+  });
+
+  it('refuses an unverified email, a different email, and anyone promoting themselves', async () => {
+    await seedProfile('fake');
+    await seedProfile('other');
+    const fake = asToken('fake', { email: OWNER, email_verified: false });
+    await assertFails(getDocs(collection(fake, 'adminLog')));
+    await assertFails(promoteSelf(fake, 'fake'));
+    const other = asToken('other', { email: 'someone@example.org', email_verified: true });
+    await assertFails(promoteSelf(other, 'other'));
+  });
+
+  it('keeps the owner an admin even if another admin suspends or demotes their profile', async () => {
+    await seedProfile('owner', 'COLLECTOR', { suspended: true });
+    await seed('o1', 'alice');
+    const owner = asToken('owner', { email: OWNER, email_verified: true });
+    await assertSucceeds(deleteDoc(doc(owner, 'observations/o1')));
+  });
+});
