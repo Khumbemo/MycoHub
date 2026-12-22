@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   LogOut,
   Download,
@@ -11,6 +11,7 @@ import {
   Moon,
   Monitor,
   ImagePlus,
+  ShieldCheck,
 } from 'lucide-react';
 import MushroomPlate from '../../components/MushroomPlate';
 import MyceliumField from '../../components/MyceliumField';
@@ -23,7 +24,7 @@ import { getThemePref, setThemePref } from '../../utils/theme';
 import { toCsv } from '../../utils/dwc';
 
 const SettingsPage = () => {
-  const { user, isOffline, logout } = useAuth();
+  const { user, isOffline, logout, hasRole } = useAuth();
   const navigate = useNavigate();
   const records = useLocalRecords() ?? [];
   const [message, setMessage] = useState(null);
@@ -295,6 +296,13 @@ const SettingsPage = () => {
       </div>
 
       <h3 className="text-xs font-black text-gray-500 uppercase tracking-widest ml-2 pt-2">Account</h3>
+
+      {!isOffline && hasRole('CURATOR') && (
+        <Link to="/admin" className={rowBtn}>
+          <ShieldCheck className="w-5 h-5 text-emerald-700" />
+          <span className="font-black text-gray-800 text-sm">Admin controls</span>
+        </Link>
+      )}
 
       <button onClick={handleLogout} className={rowBtn}>
         <LogOut className="w-5 h-5 text-gray-500" />

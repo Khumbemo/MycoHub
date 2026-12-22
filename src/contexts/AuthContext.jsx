@@ -10,8 +10,8 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { auth, db } from '../firebase/config';
-import { roleAtLeast, roleFromClaims } from '../utils/roles';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { roleAtLeast, roleFromProfile } from '../utils/roles';
+import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 
 const AuthContext = createContext(undefined);
 
@@ -36,7 +36,8 @@ export const AuthProvider = ({ children }) => {
   // A Firebase account always wins over a local offline session.
   const user = firebaseProfile ?? offlineUser;
 
-  const hasRole = (requiredRole) => roleAtLeast(user?.role, requiredRole);
+  // A suspended account keeps only the base role's abilities (the rules enforce this too).
+  const hasRole = (requiredRole) => roleAtLeast(user?.suspended ? 'COLLECTOR' : user?.role, requiredRole);
 
   useEffect(() => {
     if (!auth) {
@@ -46,7 +47,11 @@ export const AuthProvider = ({ children }) => {
 
     const timeout = setTimeout(() => setLoading(false), AUTH_TIMEOUT_MS);
 
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+    let stopProfile = () => {};
+
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      stopProfile();
+      stopProfile = () => {};
       if (!firebaseUser) {
         setFirebaseProfile(null);
         clearTimeout(timeout);
@@ -61,37 +66,47 @@ export const AuthProvider = ({ children }) => {
         role: 'COLLECTOR',
         joinedAt: new Date(),
       };
+      const done = (profile) => {
+        setFirebaseProfile(profile);
+        clearTimeout(timeout);
+        setLoading(false);
+      };
 
-      // The role is taken from the ID token's custom claims, never from the
-      // profile document, so a user cannot promote themselves.
-      let role = 'COLLECTOR';
-      try {
-        role = roleFromClaims((await firebaseUser.getIdTokenResult()).claims);
-      } catch (e) {
-        console.warn('Could not read role claims; using COLLECTOR:', e);
+      if (!db) {
+        done(fallback);
+        return;
       }
 
-      try {
-        if (!db) throw new Error('Firestore unavailable');
-        const ref = doc(db, 'users', firebaseUser.uid);
-        const userDoc = await getDoc(ref);
-        if (userDoc.exists()) {
-          setFirebaseProfile({ ...userDoc.data(), role });
-        } else {
-          // Security rules only accept new profiles with the base role.
-          await setDoc(ref, fallback);
-          setFirebaseProfile({ ...fallback, role });
-        }
-      } catch (e) {
-        console.error('Profile sync failed, using local profile:', e);
-        setFirebaseProfile({ ...fallback, role });
-      }
-      clearTimeout(timeout);
-      setLoading(false);
+      // The role and any suspension come from the profile, which only an admin
+      // can change (see firestore.rules). Listening keeps them current, so an
+      // admin's change applies without signing out.
+      const ref = doc(db, 'users', firebaseUser.uid);
+      let creating = false;
+      stopProfile = onSnapshot(
+        ref,
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data();
+            done({ ...fallback, ...data, role: roleFromProfile(data), suspended: data.suspended === true });
+          } else if (!creating) {
+            // Security rules only accept new profiles with the base role.
+            creating = true;
+            setDoc(ref, fallback).catch((e) => {
+              console.error('Profile creation failed, using local profile:', e);
+              done(fallback);
+            });
+          }
+        },
+        (e) => {
+          console.error('Profile sync failed, using local profile:', e);
+          done(fallback);
+        },
+      );
     });
 
     return () => {
       clearTimeout(timeout);
+      stopProfile();
       unsubscribe();
     };
   }, []);

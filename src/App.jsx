@@ -15,6 +15,7 @@ const ChatPage = lazy(() => import('./pages/chat/ChatPage'));
 const SettingsPage = lazy(() => import('./pages/settings/SettingsPage'));
 const RecordPage = lazy(() => import('./pages/record/RecordPage'));
 const SurveysPage = lazy(() => import('./pages/surveys/SurveysPage'));
+const AdminPage = lazy(() => import('./pages/admin/AdminPage'));
 const NewSurveyPage = lazy(() => import('./pages/surveys/NewSurveyPage'));
 const SurveyDetailPage = lazy(() => import('./pages/surveys/SurveyDetailPage'));
 
@@ -71,6 +72,7 @@ const AppRoutes = () => (
       <Route path="research" element={page(<ResearchDashboardPage />)} />
       <Route path="chat" element={page(<ChatPage />)} />
       <Route path="settings" element={page(<SettingsPage />)} />
+      <Route path="admin" element={page(<AdminPage />)} />
     </Route>
     <Route path="*" element={<Navigate to="/" replace />} />
   </Routes>

@@ -62,6 +62,7 @@ phone, a landscape phone, a tablet and a desktop.
 | `npm run test:rules` | Firestore and Storage security-rules tests against the emulators (needs Java 21) |
 | `npm run test:sync` | The real sync engine against the Auth, Firestore and Storage emulators |
 | `npm run test:functions` | The consensus Cloud Function in the Functions emulator |
+| `npm run test:admin` | Admin controls end to end: real accounts and rules in the Auth and Firestore emulators |
 | `npm run test:e2e` | End-to-end tests (Playwright) against the production build; run `npm run build` first |
 | `npm run emulators` | Local Auth, Firestore and Storage emulators. Use with `VITE_USE_EMULATORS=true npm run dev` |
 | `npm run deploy:rules` | Deploy `firestore.rules` and `storage.rules` to the Firebase project |
@@ -151,10 +152,16 @@ Surveys live on the device; every linked record carries a snapshot of its survey
 
 ## Security model
 
-- **Roles** (`COLLECTOR` < `IDENTIFIER` < `CURATOR` < `ADMIN`) come only from Firebase
-  Auth custom claims. The app reads them from the ID token, and the rules check
-  `request.auth.token.role`. The `role` field on `users/{uid}` is for display only. A user
-  can create their profile only as `COLLECTOR`, and can never change the role.
+- **Roles** (`COLLECTOR` < `IDENTIFIER` < `CURATOR` < `ADMIN`) live on each user's profile,
+  `users/{uid}.role`, and the security rules read them from there. A user can create their
+  profile only as `COLLECTOR` and can never change their own role. Only an `ADMIN` can change
+  someone else's role, and never their own, so an admin can't lock themselves out.
+- **Suspension**: an admin can suspend an account. A suspended user can still read, but can't
+  add or change records or identifications, and a suspended identifier, curator or admin loses
+  those powers until reinstated.
+- **Audit log** (`adminLog`): every role change or suspension must be written in the same
+  batch as an `adminLog` entry naming the admin and the person, or the rules refuse it.
+  Only admins can read the log, and nobody can edit or delete entries.
 - **Observations**: any signed-in user can read them. Users can only create their own,
   always as `UNVERIFIED`, and fields are validated (allow-listed keys, coordinate ranges,
   server timestamps). Owners can edit the content but not the status. Identifiers can change
@@ -163,15 +170,34 @@ Surveys live on the device; every linked record carries a snapshot of its survey
   images only, under 10 MB.
 - Everything else is denied. `tests/rules/` covers each rule.
 
-### Assigning a role
+## Admin controls
+
+Curators and admins see **Admin** in the side navigation (on phones: Settings → Admin
+controls). It needs a signed-in account and a connection.
+
+| Section | Curator | Admin |
+|---|---|---|
+| Overview: people by role, suspended accounts, records, flagged and research-grade counts | ✓ | ✓ |
+| People: everyone's profile and role, searchable | view | change roles, suspend, reinstate |
+| Moderation: flagged records; clear the flag or delete the record | ✓ | ✓ |
+| Audit log: every role change and suspension | | ✓ |
+
+Every change is confirmed first, applies at once on the other person's device (the app
+listens to their profile), and is recorded in the audit log.
+
+### Making the first admin
+
+The first admin has to be made from the command line, once:
 
 1. Firebase console → Project settings → Service accounts → **Generate new private key**.
    Save it as `service-account.json`, which git ignores. Never commit it.
-2. Run:
+2. The person signs in to the app once, then run:
    ```bash
-   GOOGLE_APPLICATION_CREDENTIALS=service-account.json npm run set-role -- someone@example.org IDENTIFIER
+   GOOGLE_APPLICATION_CREDENTIALS=service-account.json npm run set-role -- someone@example.org ADMIN
    ```
-3. The user signs out and back in to pick up the role.
+   The change is logged in the audit log as made by `scripts/set-role.mjs`.
+
+After that, admins manage everyone else's role in the app.
 
 ## Firebase setup (one-time, in the console)
 

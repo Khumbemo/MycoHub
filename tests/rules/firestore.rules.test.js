@@ -2,8 +2,10 @@ import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import {
+  collection,
   collectionGroup,
   doc,
+  writeBatch,
   getDoc,
   getDocs,
   setDoc,
@@ -43,7 +45,15 @@ const profile = (uid, role = 'COLLECTOR') => ({
   joinedAt: new Date(),
 });
 
-const asUser = (uid, role) => env.authenticatedContext(uid, role ? { role } : {}).firestore();
+const asUser = (uid) => env.authenticatedContext(uid).firestore();
+
+/** Roles live on the profile: seed users/{uid} with the role (and any extras), then act as that user. */
+const asRole = async (uid, role, extra = {}) => {
+  await env.withSecurityRulesDisabled((ctx) =>
+    setDoc(doc(ctx.firestore(), `users/${uid}`), { ...profile(uid, role), ...extra }),
+  );
+  return asUser(uid);
+};
 
 /** Seed a stored observation owned by `owner`, bypassing rules. */
 const seed = async (id, owner, overrides = {}) => {
@@ -99,7 +109,7 @@ describe('users/{uid}', () => {
     await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'users/alice'), profile('alice')));
     await assertSucceeds(getDoc(doc(asUser('alice'), 'users/alice')));
     await assertFails(getDoc(doc(asUser('bob'), 'users/alice')));
-    await assertSucceeds(getDoc(doc(asUser('carol', 'CURATOR'), 'users/alice')));
+    await assertSucceeds(getDoc(doc(await asRole('carol', 'CURATOR'), 'users/alice')));
   });
 });
 
@@ -161,7 +171,7 @@ describe('observations/{id}: update and delete', () => {
 
   it('lets an identifier change only the status', async () => {
     await seed('o1', 'alice');
-    const ident = asUser('ida', 'IDENTIFIER');
+    const ident = await asRole('ida', 'IDENTIFIER');
     await assertSucceeds(
       updateDoc(doc(ident, 'observations/o1'), { status: 'RESEARCH_GRADE', updatedAt: serverTimestamp() }),
     );
@@ -169,10 +179,10 @@ describe('observations/{id}: update and delete', () => {
     await assertFails(updateDoc(doc(ident, 'observations/o1'), { status: 'PUBLISHED' }));
   });
 
-  it('does not trust a role stored anywhere but the token', async () => {
+  it('does not trust a role claimed in the ID token', async () => {
     await seed('o1', 'alice');
-    await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'users/bob'), profile('bob', 'ADMIN')));
-    await assertFails(updateDoc(doc(asUser('bob'), 'observations/o1'), { status: 'RESEARCH_GRADE' }));
+    const bob = env.authenticatedContext('bob', { role: 'ADMIN' }).firestore(); // no profile: a collector
+    await assertFails(updateDoc(doc(bob, 'observations/o1'), { status: 'RESEARCH_GRADE' }));
   });
 
   it('lets the owner or a curator delete', async () => {
@@ -180,9 +190,9 @@ describe('observations/{id}: update and delete', () => {
     await seed('o2', 'alice');
     await seed('o3', 'alice');
     await assertFails(deleteDoc(doc(asUser('bob'), 'observations/o1')));
-    await assertFails(deleteDoc(doc(asUser('ida', 'IDENTIFIER'), 'observations/o1')));
+    await assertFails(deleteDoc(doc(await asRole('ida', 'IDENTIFIER'), 'observations/o1')));
     await assertSucceeds(deleteDoc(doc(asUser('alice'), 'observations/o2')));
-    await assertSucceeds(deleteDoc(doc(asUser('carol', 'CURATOR'), 'observations/o3')));
+    await assertSucceeds(deleteDoc(doc(await asRole('carol', 'CURATOR'), 'observations/o3')));
   });
 });
 
@@ -272,13 +282,13 @@ describe('observations/{id}/identifications/{uid}', () => {
     await assertSucceeds(setDoc(doc(asUser('bob'), 'observations/o1/identifications/bob'), ident('bob')));
     await assertSucceeds(
       setDoc(
-        doc(asUser('ida', 'IDENTIFIER'), 'observations/o1/identifications/ida'),
+        doc(await asRole('ida', 'IDENTIFIER'), 'observations/o1/identifications/ida'),
         ident('ida', 'IDENTIFIER', { comment: 'Spores inamyloid' }),
       ),
     );
   });
 
-  it('blocks claiming a role the token does not have', async () => {
+  it('blocks claiming a role the profile does not have', async () => {
     await seed('o1', 'alice');
     await assertFails(setDoc(doc(asUser('bob'), 'observations/o1/identifications/bob'), ident('bob', 'IDENTIFIER')));
   });
@@ -329,6 +339,129 @@ describe('observations/{id}/identifications/{uid}', () => {
 describe('other collections', () => {
   it('are closed by default', async () => {
     await assertFails(setDoc(doc(asUser('alice'), 'secrets/x'), { a: 1 }));
-    await assertFails(getDoc(doc(asUser('alice', 'ADMIN'), 'secrets/x')));
+    await assertFails(getDoc(doc(await asRole('alice', 'ADMIN'), 'secrets/x')));
+  });
+});
+
+describe('admin controls', () => {
+  /** An admin's change to users/{target}, written in one batch with its audit entry. */
+  const adminChange = (db, adminUid, target, change, logOverrides = {}) => {
+    const logRef = doc(collection(db, 'adminLog'));
+    const batch = writeBatch(db);
+    batch.set(logRef, {
+      action: change.suspended === undefined ? 'role' : change.suspended ? 'suspend' : 'unsuspend',
+      actorUid: adminUid,
+      actorName: adminUid,
+      targetUid: target,
+      targetName: target,
+      before: 'COLLECTOR',
+      after: change.role ?? 'COLLECTOR',
+      at: serverTimestamp(),
+      ...logOverrides,
+    });
+    batch.update(doc(db, `users/${target}`), {
+      ...change,
+      adminUpdatedAt: serverTimestamp(),
+      lastAdminLog: logRef.id,
+    });
+    return batch.commit();
+  };
+
+  const seedProfile = (uid, role = 'COLLECTOR', extra = {}) =>
+    env.withSecurityRulesDisabled((ctx) =>
+      setDoc(doc(ctx.firestore(), `users/${uid}`), { ...profile(uid, role), ...extra }),
+    );
+
+  it('lets an admin change a role when the change is logged in the same write', async () => {
+    await seedProfile('bob');
+    const admin = await asRole('ada', 'ADMIN');
+    await assertSucceeds(adminChange(admin, 'ada', 'bob', { role: 'IDENTIFIER' }));
+  });
+
+  it('refuses an admin change without its audit entry, or with a mismatched one', async () => {
+    await seedProfile('bob');
+    const admin = await asRole('ada', 'ADMIN');
+    await assertFails(
+      updateDoc(doc(admin, 'users/bob'), { role: 'CURATOR', adminUpdatedAt: serverTimestamp(), lastAdminLog: 'x' }),
+    );
+    await assertFails(adminChange(admin, 'ada', 'bob', { role: 'CURATOR' }, { targetUid: 'someone-else' }));
+    await assertFails(adminChange(admin, 'ada', 'bob', { role: 'CURATOR' }, { actorUid: 'someone-else' }));
+    await assertFails(adminChange(admin, 'ada', 'bob', { role: 'SUPERUSER' }));
+    await assertFails(adminChange(admin, 'ada', 'bob', { displayName: 'renamed' }));
+  });
+
+  it("doesn't let an admin change their own role or suspend themselves", async () => {
+    const admin = await asRole('ada', 'ADMIN');
+    await assertFails(adminChange(admin, 'ada', 'ada', { role: 'COLLECTOR' }));
+    await assertFails(adminChange(admin, 'ada', 'ada', { suspended: true }));
+  });
+
+  it("doesn't let curators or collectors change roles", async () => {
+    await seedProfile('bob');
+    await assertFails(adminChange(await asRole('carol', 'CURATOR'), 'carol', 'bob', { role: 'IDENTIFIER' }));
+    await assertFails(adminChange(asUser('mallory'), 'mallory', 'bob', { role: 'ADMIN' }));
+  });
+
+  it('keeps the audit log admin-only and append-only', async () => {
+    await seedProfile('bob');
+    const admin = await asRole('ada', 'ADMIN');
+    await adminChange(admin, 'ada', 'bob', { role: 'IDENTIFIER' });
+    const entries = await getDocs(collection(admin, 'adminLog'));
+    const entry = entries.docs[0].ref.path;
+    await assertSucceeds(getDocs(collection(admin, 'adminLog')));
+    await assertFails(getDocs(collection(await asRole('carol', 'CURATOR'), 'adminLog')));
+    await assertFails(updateDoc(doc(admin, entry), { reason: 'edited later' }));
+    await assertFails(deleteDoc(doc(admin, entry)));
+  });
+
+  it('lets curators list users, but not collectors', async () => {
+    await seedProfile('bob');
+    await assertSucceeds(getDocs(collection(await asRole('carol', 'CURATOR'), 'users')));
+    await assertFails(getDocs(collection(asUser('bob'), 'users')));
+  });
+
+  it('stops a suspended user adding or changing records, but they can still read', async () => {
+    await seed('o1', 'sam');
+    const sam = await asRole('sam', 'COLLECTOR', { suspended: true });
+    await assertFails(setDoc(doc(sam, 'observations/o2'), record('sam')));
+    await assertFails(updateDoc(doc(sam, 'observations/o1'), { locality: 'Changed' }));
+    await assertFails(
+      setDoc(doc(sam, 'observations/o1/identifications/sam'), {
+        userId: 'sam',
+        userName: 'sam',
+        role: 'COLLECTOR',
+        taxon: 'Amanita muscaria',
+        createdAt: serverTimestamp(),
+      }),
+    );
+    await assertSucceeds(getDoc(doc(sam, 'observations/o1')));
+  });
+
+  it("doesn't let a suspended user lift their own suspension", async () => {
+    const sam = await asRole('sam', 'COLLECTOR', { suspended: true });
+    await assertFails(updateDoc(doc(sam, 'users/sam'), { suspended: false }));
+  });
+
+  it('takes powers away from a suspended admin or curator', async () => {
+    await seedProfile('bob');
+    await seed('o1', 'alice');
+    const admin = await asRole('ada', 'ADMIN', { suspended: true });
+    await assertFails(adminChange(admin, 'ada', 'bob', { role: 'IDENTIFIER' }));
+    await assertFails(deleteDoc(doc(await asRole('carol', 'CURATOR', { suspended: true }), 'observations/o1')));
+  });
+
+  it('lets an admin suspend and reinstate a user, with a reason', async () => {
+    await seedProfile('bob');
+    const admin = await asRole('ada', 'ADMIN');
+    await assertSucceeds(
+      adminChange(
+        admin,
+        'ada',
+        'bob',
+        { suspended: true, suspendedReason: 'Spam records' },
+        { reason: 'Spam records' },
+      ),
+    );
+    await assertSucceeds(adminChange(admin, 'ada', 'bob', { suspended: false, suspendedReason: null }));
   });
 });
